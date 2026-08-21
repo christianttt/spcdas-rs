@@ -1,57 +1,31 @@
-mod cli;
-mod decoder;
-mod formatter;
-mod instruction;
-mod spc;
+use spcdas_rs::{cli, decoder, formatter, spc};
 
 use clap::Parser;
+use std::error::Error;
 use std::fs;
-use std::io::{self, BufWriter, Write};
-use std::process;
+use std::io::{BufWriter, Write};
 
-fn main() -> io::Result<()> {
+fn parse_hex_arg(name: &str, value: &str) -> Result<u16, String> {
+    cli::parse_hex(value)
+        .map_err(|e| format!("invalid hex value for --{} '{}': {}", name, value, e))
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
     let args = cli::Args::parse();
 
-    let load_addr = cli::parse_hex(&args.load).unwrap_or_else(|e| {
-        eprintln!(
-            "Error: Invalid hex value for --load argument '{}': {}",
-            args.load, e
-        );
-        process::exit(1);
-    });
-
+    let load_addr = parse_hex_arg("load", &args.load)?;
     let start_pc = match &args.pc {
-        Some(pc_str) => cli::parse_hex(pc_str).unwrap_or_else(|e| {
-            eprintln!(
-                "Error: Invalid hex value for --pc argument '{}': {}",
-                pc_str, e
-            );
-            process::exit(1);
-        }),
+        Some(pc_str) => parse_hex_arg("pc", pc_str)?,
         None => load_addr,
     };
 
-    let rom_bytes = match fs::read(&args.input_file) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            eprintln!(
-                "Error: Could not read input file '{}': {}",
-                args.input_file, e
-            );
-            process::exit(1);
-        }
-    };
+    let rom_bytes = fs::read(&args.input_file)
+        .map_err(|e| format!("could not read input file '{}': {}", args.input_file, e))?;
 
     let stop_addr = if args.stop.eq_ignore_ascii_case("eof") {
         load_addr.wrapping_add(rom_bytes.len() as u16)
     } else {
-        cli::parse_hex(&args.stop).unwrap_or_else(|e| {
-            eprintln!(
-                "Error: Invalid hex value for --stop argument '{}': {}",
-                args.stop, e
-            );
-            process::exit(1);
-        })
+        parse_hex_arg("stop", &args.stop)?
     };
 
     let config = spc::Config {
@@ -63,18 +37,11 @@ fn main() -> io::Result<()> {
     let mut spc = spc::Spc::new(config, start_pc, stop_addr);
     spc.load_rom(&rom_bytes, load_addr);
 
-    let mut writer: Box<dyn Write> = match fs::File::create(&args.output_file) {
-        Ok(file) => Box::new(BufWriter::new(file)),
-        Err(e) => {
-            eprintln!(
-                "Error: Could not create output file '{}': {}",
-                args.output_file, e
-            );
-            process::exit(1);
-        }
-    };
+    let output = fs::File::create(&args.output_file)
+        .map_err(|e| format!("could not create output file '{}': {}", args.output_file, e))?;
+    let mut writer = BufWriter::new(output);
 
-    while spc.pc.wrapping_sub(spc.stop) != 0 {
+    while spc.pc != spc.stop {
         let pc = spc.pc;
         match decoder::decode_one(&spc, pc) {
             Ok(instr) => {
